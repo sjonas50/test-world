@@ -6,6 +6,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE IF NOT EXISTS agora_receipt (
     receipt_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    seq               BIGINT GENERATED ALWAYS AS IDENTITY,  -- monotonic insertion order
     run_id            UUID NOT NULL,
     tick              BIGINT NOT NULL,
     kind              TEXT NOT NULL,

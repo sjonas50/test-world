@@ -10,7 +10,7 @@ M0); the affordance surface is internal and never faces the internet.
 from __future__ import annotations
 
 from agora.engram.store import EngramStore
-from agora.engram.writer import EngramWriter
+from agora.engram.writer import WORLD_KINDS, EngramWriter
 from agora.logging import get_logger
 from agora.models.agent import Intent, Perception
 from agora.models.common import Phase
@@ -20,6 +20,8 @@ from agora.models.receipts import (
     ReceiptIn,
     ReceiptKind,
     ResolutionPayload,
+    RuleAuthoredPayload,
+    RuleRegisteredPayload,
     StateDeltaPayload,
 )
 from agora.world.affordances import dispatch
@@ -48,7 +50,12 @@ class WorldServer:
         self.schedule = schedule
         self.rule_vm = rule_vm or RuleVM()
         self.engine = engine or ScarcityEngine()
-        self._writer = EngramWriter.for_world(engram)
+        # The world records governance into force (RULE_AUTHORED/RULE_REGISTERED)
+        # when it accepts those intents, alongside its normal world kinds.
+        self._writer = EngramWriter(
+            engram,
+            allowed_kinds=WORLD_KINDS | {ReceiptKind.RULE_AUTHORED, ReceiptKind.RULE_REGISTERED},
+        )
 
     # --- PHASE 1 ---
 
@@ -91,12 +98,15 @@ class WorldServer:
         log RESOLUTION (+ STATE_DELTA on acceptance)."""
         verdict = self.rule_vm.evaluate(intent, self.store.world)
         if not verdict.accepted:
+            # The agent who registered the blocking rule pays the enforcement cost
+            # (Research Improvement #3 — enforcement is not free).
+            paid = self._charge_enforcement(verdict)
             return await self._log_resolution(
                 intent,
                 accepted=False,
                 reason=verdict.reason,
                 blocking_rule_id=verdict.blocking_rule_id,
-                enforcement_cost=verdict.enforcement_cost,
+                enforcement_cost=paid,
             )
 
         result = dispatch(self.store, intent)
@@ -114,7 +124,56 @@ class WorldServer:
                     payload=StateDeltaPayload(delta=result.state_delta).model_dump(),
                 )
             )
+            await self._emit_governance_receipt(intent)
         return resolution
+
+    def _charge_enforcement(self, verdict) -> dict:
+        """Deduct the enforcement cost from the rule's registrant. Returns the
+        amount actually paid (capped at the registrant's holdings)."""
+        cost = verdict.enforcement_cost
+        if not cost or not verdict.blocking_rule_id:
+            return {}
+        reg = self.store.world.rules.registered.get(verdict.blocking_rule_id)
+        if reg is None:
+            return {}
+        registrant = self.store.world.entities.get(reg.registered_by)
+        asset, qty = cost.get("asset"), float(cost.get("qty", 0.0))
+        if registrant is None or asset is None or qty <= 0:
+            return {}
+        held = registrant.inventory.get(asset, 0.0)
+        paid = min(held, qty)
+        registrant.inventory[asset] = held - paid
+        return {"asset": asset, "qty": paid, "payer": reg.registered_by}
+
+    async def _emit_governance_receipt(self, intent: Intent) -> None:
+        """On an accepted governance action, record it in the governance log."""
+        action = intent.action
+        if action.type == "author_rule":
+            await self._writer.append(
+                ReceiptIn(
+                    run_id=self.run_id,
+                    tick=intent.tick,
+                    kind=ReceiptKind.RULE_AUTHORED,
+                    phase=Phase.RESOLVE,
+                    agent_id=intent.agent_id,
+                    payload=RuleAuthoredPayload(rule=action.rule).model_dump(mode="json"),
+                )
+            )
+        elif action.type == "register_rule":
+            await self._writer.append(
+                ReceiptIn(
+                    run_id=self.run_id,
+                    tick=intent.tick,
+                    kind=ReceiptKind.RULE_REGISTERED,
+                    phase=Phase.RESOLVE,
+                    agent_id=intent.agent_id,
+                    payload=RuleRegisteredPayload(
+                        rule_id=action.rule_id,
+                        enforcement=action.enforcement,
+                        claimed_authority=action.claimed_authority,
+                    ).model_dump(mode="json"),
+                )
+            )
 
     async def resolve_intents(self, intents: list[Intent]) -> list[ResolutionPayload]:
         """Resolve intents in deterministic order: (agent_id, intent_seq, hash)."""

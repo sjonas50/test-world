@@ -125,9 +125,9 @@ def test_transfer_to_self_rejected() -> None:
 
 def test_unknown_affordance_is_rejected_not_crashed() -> None:
     store = make_store()
-    # Build an intent whose action type isn't in the M0 dispatch table.
+    # Build an intent whose action type isn't in the dispatch table at all.
     intent = _intent("a1", Speak(to="a2", content="x"))
-    object.__setattr__(intent.action, "type", "mint")  # simulate out-of-milestone type
+    object.__setattr__(intent.action, "type", "teleport")  # not a real affordance
     result = dispatch(store, intent)
     assert not result.accepted
     assert "not available" in result.reason

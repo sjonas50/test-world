@@ -158,8 +158,13 @@ class ReceiptIn(BaseModel):
 
 
 class ReceiptOut(ReceiptIn):
-    """A stored receipt, with server-assigned identity and ordering fields."""
+    """A stored receipt, with server-assigned identity and ordering fields.
+
+    ``seq`` is a per-store monotonic insertion sequence. It is the deterministic
+    tiebreaker for canonical ordering within a ``(tick, phase)`` — using it (not
+    the random ``receipt_id``) is what makes replay reproducible."""
 
     receipt_id: UUID
+    seq: int = 0
     content_hash: bytes
     created_at: datetime

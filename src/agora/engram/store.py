@@ -19,8 +19,9 @@ from agora.models.receipts import MEMORY_KINDS, ReceiptIn, ReceiptKind, ReceiptO
 
 MIGRATION_SQL = (Path(__file__).parent / "migrations" / "0001_initial.sql").read_text()
 
-# Canonical replay/read ordering within a run.
-_ORDER_KEY = lambda r: (r.tick, int(r.phase), str(r.receipt_id))  # noqa: E731
+# Canonical replay/read ordering within a run: tick, then phase, then the
+# deterministic per-store insertion sequence (NOT the random receipt_id).
+_ORDER_KEY = lambda r: (r.tick, int(r.phase), r.seq)  # noqa: E731
 
 
 class EngramStore(abc.ABC):
@@ -86,6 +87,7 @@ class InMemoryEngramStore(EngramStore):
 
     async def append(self, receipt: ReceiptIn) -> ReceiptOut:
         out = _finalize(receipt)
+        out.seq = len(self._receipts)  # monotonic insertion sequence
         self._receipts.append(out)
         self._by_id[out.receipt_id] = out
         return out
@@ -171,6 +173,7 @@ class PostgresEngramStore(EngramStore):
             payload = json.loads(payload)
         return ReceiptOut(
             receipt_id=row["receipt_id"],
+            seq=row["seq"],
             run_id=str(row["run_id"]),
             tick=row["tick"],
             kind=ReceiptKind(row["kind"]),
@@ -226,11 +229,12 @@ class PostgresEngramStore(EngramStore):
             out.sig,
             out.created_at,
         )
+        sql += " RETURNING seq"
         if conn is not None:
-            await conn.execute(sql, *args)
+            out.seq = await conn.fetchval(sql, *args)
         else:
             async with self._pool.acquire() as c:
-                await c.execute(sql, *args)
+                out.seq = await c.fetchval(sql, *args)
 
     async def get(self, receipt_id: UUID) -> ReceiptOut | None:
         async with self._pool.acquire() as conn:
@@ -258,10 +262,7 @@ class PostgresEngramStore(EngramStore):
         if tick is not None:
             args.append(tick)
             clauses.append(f"tick = ${len(args)}")
-        sql = (
-            f"SELECT * FROM agora_receipt WHERE {' AND '.join(clauses)} "
-            "ORDER BY tick, phase, receipt_id"
-        )
+        sql = f"SELECT * FROM agora_receipt WHERE {' AND '.join(clauses)} ORDER BY tick, phase, seq"
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(sql, *args)
         return [self._row_to_receipt(r) for r in rows]
@@ -269,7 +270,7 @@ class PostgresEngramStore(EngramStore):
     async def all_in_order(self, run_id: str) -> list[ReceiptOut]:
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT * FROM agora_receipt WHERE run_id = $1 ORDER BY tick, phase, receipt_id",
+                "SELECT * FROM agora_receipt WHERE run_id = $1 ORDER BY tick, phase, seq",
                 UUID(run_id),
             )
         return [self._row_to_receipt(r) for r in rows]
@@ -295,7 +296,7 @@ class PostgresEngramStore(EngramStore):
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT * FROM agora_receipt WHERE run_id = $1 AND kind = ANY($2) "
-                "AND payload_embedding IS NULL ORDER BY tick, phase, receipt_id LIMIT $3",
+                "AND payload_embedding IS NULL ORDER BY tick, phase, seq LIMIT $3",
                 UUID(run_id),
                 [str(k) for k in MEMORY_KINDS],
                 limit,

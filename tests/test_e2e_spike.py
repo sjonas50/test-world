@@ -134,6 +134,6 @@ async def test_m0_spike_is_fully_replayable_in_order() -> None:
     await sim.run(state)
 
     receipts = await engram.all_in_order(genesis.run_id)
-    keys = [(r.tick, int(r.phase), str(r.receipt_id)) for r in receipts]
+    keys = [(r.tick, int(r.phase), r.seq) for r in receipts]
     assert keys == sorted(keys)
     assert receipts[0].kind == ReceiptKind.PHYSICS  # every run begins with physics

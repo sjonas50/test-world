@@ -24,7 +24,10 @@ def build_world_state(genesis: GenesisConfig) -> WorldState:
         )
         for spec in genesis.agents
     }
-    locales = {loc.locale_id: loc for loc in genesis.locales}
+    # Deep-copy locales: the world server mutates resource quantities in place,
+    # and genesis must stay immutable so a later replay rebuilds from the same
+    # initial conditions (not a run-mutated copy).
+    locales = {loc.locale_id: loc.model_copy(deep=True) for loc in genesis.locales}
     return WorldState(
         run_id=genesis.run_id,
         tick=0,
