@@ -61,6 +61,10 @@ class EngramStore(abc.ABC):
     async def pending_embeddings(self, run_id: str, limit: int = 100) -> list[ReceiptOut]:
         """Memory-eligible receipts that still lack an embedding."""
 
+    @abc.abstractmethod
+    async def get_embedding(self, receipt_id: UUID) -> list[float] | None:
+        """Return the stored embedding for a receipt, or None if not yet set."""
+
 
 def _finalize(receipt: ReceiptIn) -> ReceiptOut:
     """Assign server fields to an incoming receipt."""
@@ -123,8 +127,7 @@ class InMemoryEngramStore(EngramStore):
         ]
         return rows[:limit]
 
-    # Test/observation helper (not part of the abstract contract).
-    def embedding_of(self, receipt_id: UUID) -> list[float] | None:
+    async def get_embedding(self, receipt_id: UUID) -> list[float] | None:
         return self._embeddings.get(receipt_id)
 
 
@@ -217,7 +220,7 @@ class PostgresEngramStore(EngramStore):
             out.capability_tier,
             out.model_provenance,
             int(out.phase),
-            json.dumps(out.payload),
+            json.dumps(out.payload, default=str),
             out.parents,
             out.content_hash,
             out.sig,
@@ -278,6 +281,15 @@ class PostgresEngramStore(EngramStore):
                 receipt_id,
                 embedding,
             )
+
+    async def get_embedding(self, receipt_id: UUID) -> list[float] | None:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT payload_embedding FROM agora_receipt WHERE receipt_id = $1", receipt_id
+            )
+        if row is None or row["payload_embedding"] is None:
+            return None
+        return list(row["payload_embedding"])
 
     async def pending_embeddings(self, run_id: str, limit: int = 100) -> list[ReceiptOut]:
         async with self._pool.acquire() as conn:
